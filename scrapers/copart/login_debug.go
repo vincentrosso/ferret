@@ -100,6 +100,21 @@ func startLoginDebug(page *rod.Page) *loginDebug {
 				}
 			}
 			d.log("CONSOLE %s: %s", e.Type, strings.Join(parts, " "))
+			// The text is often a minified class name ("B"): dump the object itself.
+			for _, a := range e.Args {
+				if a.ObjectID == "" {
+					continue
+				}
+				oid := a.ObjectID
+				go func() {
+					res, err := proto.RuntimeCallFunctionOn{ObjectID: oid, ReturnByValue: true,
+						FunctionDeclaration: `function(){ const o={}; try{ for (const k of Object.getOwnPropertyNames(this)) { let v=this[k]; try{ v = typeof v==='object' ? JSON.stringify(v) : String(v) }catch(e){ v=String(v) } o[k]=String(v).slice(0,1500) } o.__ctor=this&&this.constructor&&this.constructor.name; o.__str=String(this).slice(0,500); o.__stack=(this&&this.stack||'').slice(0,1500) }catch(e){ o.__err=String(e) } return JSON.stringify(o) }`,
+					}.Call(page)
+					if err == nil && res.Result != nil {
+						d.log("CONSOLE-OBJ %s", res.Result.Value.String())
+					}
+				}()
+			}
 		},
 	)()
 	return d
