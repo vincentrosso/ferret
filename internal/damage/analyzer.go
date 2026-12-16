@@ -100,14 +100,21 @@ func (a *Analyzer) callClaude(images [][]byte) (string, error) {
 
 	var content []contentBlock
 	for _, img := range images {
+		mt := imageMediaType(img)
+		if mt == "" {
+			continue // not an image Claude accepts (e.g. an HTML error page saved as a photo)
+		}
 		content = append(content, contentBlock{
 			Type: "image",
 			Source: &imageSource{
 				Type:      "base64",
-				MediaType: "image/jpeg",
+				MediaType: mt,
 				Data:      base64.StdEncoding.EncodeToString(img),
 			},
 		})
+	}
+	if len(content) == 0 {
+		return "", fmt.Errorf("no usable images (%d given, none JPEG/PNG/GIF/WebP)", len(images))
 	}
 	content = append(content, contentBlock{
 		Type: "text",
@@ -233,3 +240,15 @@ Respond with ONLY valid JSON, no markdown fences:
   "notes": "one short sentence",
   "confidence": "low|medium|high"
 }`
+
+// imageMediaType sniffs the real type from the bytes. The API rejects the whole
+// request (HTTP 400) when a declared media_type disagrees with the data, and Copart
+// serves some lot photos as PNG: hard-coding image/jpeg failed most damage reads
+// on 2026-12-14/15. Returns "" for anything the API does not accept.
+func imageMediaType(b []byte) string {
+	switch ct := http.DetectContentType(b); ct {
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
+		return ct
+	}
+	return ""
+}
