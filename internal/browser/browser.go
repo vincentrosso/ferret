@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -46,6 +47,13 @@ type Options struct {
 	// not imagery. DO NOT set for the detail scraper: it downloads lot photos for the
 	// vision pass. Off by default.
 	BlockResources bool
+	// NativeUA keeps Chrome's own identity instead of the fixed Mac/Chrome-124
+	// string. Copart's login (reCAPTCHA Enterprise since 2026-12-15) scores the
+	// browser, and a Chrome-148-on-Linux engine claiming to be Chrome 124 on a Mac
+	// with an EMPTY client-hint brand list is an easy bot. With a real display
+	// (Xvfb) no override is sent at all; headless gets the true version with
+	// "HeadlessChrome" renamed and matching client hints.
+	NativeUA bool
 }
 
 type Browser struct {
@@ -105,7 +113,14 @@ func New(opts Options) (*Browser, error) {
 
 	u := l.MustLaunch()
 
-	b := rod.New().ControlURL(u).MustConnect()
+	r := rod.New().ControlURL(u)
+	if opts.NativeUA {
+		// go-rod emulates a default "laptop" device on every page, and that device
+		// carries its own Mac/Chrome-114 UA with no client hints — it silently
+		// overrides any identity we keep or set.
+		r = r.NoDefaultDevice()
+	}
+	b := r.MustConnect()
 	b.MustIgnoreCertErrors(true)
 
 	// Clear any stale cookies from previous sessions
@@ -199,12 +214,10 @@ func (b *Browser) NewPage(url string) (*rod.Page, error) {
 	// No blanket timeout — scrapers are long-running; use per-operation timeouts.
 
 	// Override UA at the network layer
-	if err := page.SetUserAgent(&proto.NetworkSetUserAgentOverride{
-		UserAgent:      b.opts.UserAgent,
-		AcceptLanguage: "en-US,en;q=0.9",
-		Platform:       "MacIntel",
-	}); err != nil {
-		return nil, err
+	if ov := b.uaOverride(); ov != nil {
+		if err := page.SetUserAgent(ov); err != nil {
+			return nil, err
+		}
 	}
 
 	// Stealth JS — runs before page scripts so the patches are in place.
@@ -258,6 +271,42 @@ func (b *Browser) Close() {
 	b.rod.MustClose()
 	if b.userDataDir != "" {
 		_ = os.RemoveAll(b.userDataDir)
+	}
+}
+
+// uaOverride returns the identity to impose on a page, or nil to send none.
+func (b *Browser) uaOverride() *proto.NetworkSetUserAgentOverride {
+	if !b.opts.NativeUA {
+		return &proto.NetworkSetUserAgentOverride{
+			UserAgent:      b.opts.UserAgent,
+			AcceptLanguage: "en-US,en;q=0.9",
+			Platform:       "MacIntel",
+		}
+	}
+	if !b.opts.Headless {
+		return nil // a real (virtual) display: Chrome's own identity is consistent
+	}
+	v, err := proto.BrowserGetVersion{}.Call(b.rod)
+	if err != nil {
+		return nil
+	}
+	full := strings.TrimPrefix(v.Product, "HeadlessChrome/")
+	full = strings.TrimPrefix(full, "Chrome/")
+	major := strings.SplitN(full, ".", 2)[0]
+	brands := []*proto.EmulationUserAgentBrandVersion{
+		{Brand: "Google Chrome", Version: major}, {Brand: "Chromium", Version: major}, {Brand: "Not_A Brand", Version: "24"},
+	}
+	fulls := []*proto.EmulationUserAgentBrandVersion{
+		{Brand: "Google Chrome", Version: full}, {Brand: "Chromium", Version: full}, {Brand: "Not_A Brand", Version: "24.0.0.0"},
+	}
+	return &proto.NetworkSetUserAgentOverride{
+		UserAgent:      strings.ReplaceAll(v.UserAgent, "HeadlessChrome", "Chrome"),
+		AcceptLanguage: "en-US,en;q=0.9",
+		Platform:       "Linux x86_64",
+		UserAgentMetadata: &proto.EmulationUserAgentMetadata{
+			Brands: brands, FullVersionList: fulls, FullVersion: full,
+			Platform: "Linux", PlatformVersion: "", Architecture: "x86", Bitness: "64", Model: "", Mobile: false,
+		},
 	}
 }
 

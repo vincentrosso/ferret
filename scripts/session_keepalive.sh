@@ -51,10 +51,24 @@ flock -n 9 || { say "another keepalive run in progress — skip"; exit 0; }
 # UTC, the nightly review 04-05, recon 00-01 and 05-06. A deep probe launches a browser
 # through the same 8-slot proxy pool those jobs are using, so 02/08/16/22 keeps it out
 # of their way.
+# 1. USE the session. g2usersessionid is a sliding 8h session: one signed-in request
+#    re-issues it, and session_touch.py writes the refreshed cookie back. Since
+#    2026-12-15 Copart refuses ferret's scripted login, so keeping the session alive
+#    is the only thing that works; a login is the fallback, not the plan.
+TOUCH=$(python3 scripts/session_touch.py data/copart-session.json 2>&1); TRC=$?
+if [ $TRC -eq 0 ]; then
+  say "session $TOUCH"
+  fix_session_perms
+  exit 0
+fi
+say "touch failed (rc=$TRC): $TOUCH"
+
 DEEP=""
 case "$(date -u +%H)" in 02|08|16|22) DEEP="-deep" ;; esac
 
-if ./ferret copart check $DEEP -proxy "$PROXY" 2>/dev/null | grep -q "session is valid"; then
+# rc=1 means Copart itself said "not signed in": don't let the cookie-only check
+# overrule that; go straight to a login.
+if [ $TRC -ne 1 ] && ./ferret copart check $DEEP -proxy "$PROXY" 2>/dev/null | grep -q "session is valid"; then
   say "session valid${DEEP:+ (deep probe)} — no action"
   fix_session_perms
   exit 0
@@ -71,17 +85,21 @@ ATTEMPTS=2
 COOLDOWN=300
 say "session expired — attempting re-login"
 for attempt in $(seq 1 $ATTEMPTS); do
-  timeout 230 ./ferret copart login -headless -proxy "$PROXY" >/dev/null 2>&1
+  # Judge the login by ferret's own "✓ logged in" (printed only once the session
+  # cookie is saved). `check -deep` was the old judge and it calls an EXPIRED
+  # g2usersessionid valid: on 2026-12-15 it logged "re-login OK" every hour while
+  # every login was refused. Keep the login's last lines so the reason is visible.
+  OUT=$(timeout 230 ./ferret copart login -headless -proxy "$PROXY" 2>&1)
   fix_session_perms
-  if ./ferret copart check -deep -proxy "$PROXY" 2>/dev/null | grep -q "session is valid"; then
+  if grep -q "logged in, session saved" <<<"$OUT"; then
     say "re-login OK (attempt $attempt)"
     exit 0
   fi
   if [ "$attempt" -lt "$ATTEMPTS" ]; then
-    say "re-login attempt $attempt failed — cooldown ${COOLDOWN}s (Incapsula?)"
+    say "re-login attempt $attempt failed: $(grep -E 'WARN|ERROR' <<<"$OUT" | tail -1 | cut -c1-300) — cooldown ${COOLDOWN}s"
     sleep "$COOLDOWN"
   else
-    say "re-login attempt $attempt failed"
+    say "re-login attempt $attempt failed: $(grep -E 'WARN|ERROR' <<<"$OUT" | tail -1 | cut -c1-300)"
   fi
 done
 say "re-login FAILED after $ATTEMPTS attempts — will retry next cron"
