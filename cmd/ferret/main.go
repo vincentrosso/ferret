@@ -102,11 +102,17 @@ func runCopartLogin(ctx context.Context, args []string) {
 	headless := fs.Bool("headless", false, "headless browser (default false — show window for CAPTCHA)")
 	cookiePath := fs.String("cookies", copart.DefaultCookiePath, "cookie file path")
 	proxy := fs.String("proxy", "", "residential proxy for Copart (datacenter IPs are Incapsula-walled)")
+	manual := fs.Duration("manual", 0, "open a visible login page and wait this long for a person to sign in (e.g. -manual 5m); no credentials needed")
 	native := fs.Bool("native", true, "keep Chrome's own identity (the fixed Mac/Chrome-124 UA fails Copart's reCAPTCHA login since 2026-12-15); run under xvfb-run without -headless where possible")
 	fs.Parse(args)
 
-	email := mustEnv("COPART_EMAIL")
-	password := mustEnv("COPART_PASSWORD")
+	var email, password string
+	if *manual == 0 {
+		email = mustEnv("COPART_EMAIL")
+		password = mustEnv("COPART_PASSWORD")
+	} else {
+		*headless = false
+	}
 
 	br, err := browser.New(browser.Options{
 		Headless: *headless,
@@ -121,7 +127,11 @@ func runCopartLogin(ctx context.Context, args []string) {
 	defer br.Close()
 
 	sc := copart.New(br, email, password, *cookiePath)
-	if err := sc.Login(ctx); err != nil {
+	if *manual > 0 {
+		if err := sc.LoginManual(ctx, *manual); err != nil {
+			fatal("login", err)
+		}
+	} else if err := sc.Login(ctx); err != nil {
 		fatal("login", err)
 	}
 	fmt.Println("✓ logged in, session saved to", *cookiePath)

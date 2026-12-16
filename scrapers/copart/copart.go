@@ -585,3 +585,45 @@ func jsSetValue(el *rod.Element, value string) error {
 	}`, value)
 	return err
 }
+
+// LoginManual opens the login page in a visible browser and waits for a PERSON
+// to sign in, then saves the session exactly as Login does. Used when Copart
+// refuses the scripted login (2026-12-15: processLogin → loginSuccess.html 401
+// even from a home IP and a real Chrome window).
+func (s *Scraper) LoginManual(ctx context.Context, wait time.Duration) error {
+	page, err := s.br.NewPage(baseURL + "/login/")
+	if err != nil {
+		return fmt.Errorf("open login page: %w", err)
+	}
+	defer page.Close() //nolint:errcheck
+	slog.Info("sign in by hand in the browser window", "wait", wait.String())
+	deadline := time.Now().Add(wait)
+	for time.Now().Before(deadline) {
+		time.Sleep(2 * time.Second)
+		res, e := proto.StorageGetCookies{}.Call(page)
+		if e != nil {
+			continue
+		}
+		member, sess := false, false
+		for _, c := range res.Cookies {
+			switch c.Name {
+			case "g2app.logged-in-member-name":
+				member = c.Value != ""
+			case "g2usersessionid":
+				sess = c.Value != "" && float64(c.Expires) > float64(time.Now().Unix())
+			}
+		}
+		if member && sess {
+			time.Sleep(3 * time.Second) // let the post-login redirects set the rest
+			if res, e = (proto.StorageGetCookies{}).Call(page); e != nil {
+				return fmt.Errorf("get cookies: %w", e)
+			}
+			if err := saveCookies(res.Cookies, s.cookiePath); err != nil {
+				return fmt.Errorf("save cookies: %w", err)
+			}
+			slog.Info("session saved", "path", s.cookiePath, "cookies", len(res.Cookies))
+			return nil
+		}
+	}
+	return fmt.Errorf("no sign-in within %s", wait)
+}
