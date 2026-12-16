@@ -71,17 +71,21 @@ ATTEMPTS=2
 COOLDOWN=300
 say "session expired — attempting re-login"
 for attempt in $(seq 1 $ATTEMPTS); do
-  timeout 230 ./ferret copart login -headless -proxy "$PROXY" >/dev/null 2>&1
+  # Judge the login by ferret's own "✓ logged in" (printed only once the session
+  # cookie is saved). `check -deep` was the old judge and it calls an EXPIRED
+  # g2usersessionid valid: on 2026-12-15 it logged "re-login OK" every hour while
+  # every login was refused. Keep the login's last lines so the reason is visible.
+  OUT=$(timeout 230 ./ferret copart login -headless -proxy "$PROXY" 2>&1)
   fix_session_perms
-  if ./ferret copart check -deep -proxy "$PROXY" 2>/dev/null | grep -q "session is valid"; then
+  if grep -q "logged in, session saved" <<<"$OUT"; then
     say "re-login OK (attempt $attempt)"
     exit 0
   fi
   if [ "$attempt" -lt "$ATTEMPTS" ]; then
-    say "re-login attempt $attempt failed — cooldown ${COOLDOWN}s (Incapsula?)"
+    say "re-login attempt $attempt failed: $(grep -E 'WARN|ERROR' <<<"$OUT" | tail -1 | cut -c1-300) — cooldown ${COOLDOWN}s"
     sleep "$COOLDOWN"
   else
-    say "re-login attempt $attempt failed"
+    say "re-login attempt $attempt failed: $(grep -E 'WARN|ERROR' <<<"$OUT" | tail -1 | cut -c1-300)"
   fi
 done
 say "re-login FAILED after $ATTEMPTS attempts — will retry next cron"

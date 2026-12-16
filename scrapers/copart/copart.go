@@ -44,6 +44,8 @@ func (s *Scraper) Login(ctx context.Context) error {
 		return fmt.Errorf("open login page: %w", err)
 	}
 	defer page.Close() //nolint:errcheck
+	dbg := startLoginDebug(page)
+	defer dbg.close()
 	time.Sleep(1 * time.Second) // let Angular render the form
 
 	slog.Info("waiting for login form...")
@@ -57,6 +59,7 @@ func (s *Scraper) Login(ctx context.Context) error {
 		}
 	}
 
+	dbg.fingerprint()
 	slog.Info("filling credentials")
 	// Click + Input triggers Angular's synthetic events more reliably than JS setter alone.
 	if err := emailEl.Click(proto.InputMouseButtonLeft, 1); err != nil {
@@ -119,6 +122,7 @@ func (s *Scraper) Login(ctx context.Context) error {
 		}
 	}
 	if !authed {
+		dbg.snapshot("login-failed")
 		errMsg := ""
 		if el, e := page.Timeout(2 * time.Second).Element(`.error, .alert, [class*="error"], [class*="invalid"], copart-signin .text-danger`); e == nil {
 			if t, e2 := el.Text(); e2 == nil {
